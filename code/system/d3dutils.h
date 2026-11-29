@@ -76,3 +76,5 @@ struct Frame_Context
     ComPtr<ID3D12CommandAllocator> m_commandAllocator;
     UINT64 m_fenceValue{0};
 };
+
+ComPtr<ID3DBlob> compileShader(std::string_view fileName, std::string_view entryPoint, std::string_view target);
