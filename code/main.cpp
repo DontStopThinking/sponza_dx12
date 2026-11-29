@@ -127,7 +127,9 @@ static void setDepthStencilState(D3D12_DEPTH_STENCIL_DESC& depthStencilDesc)
 
 static void waitForGpu(ID3D12CommandQueue* commandQueue, ID3D12Fence* fence, UINT64& fenceValue, HANDLE fenceEvent)
 {
+    // Wait on the CPU for the GPU frame to finish
     const UINT64 valueToWaitFor = ++fenceValue;
+    // NOTE(sbalse): Add one more command to the end of the queue to write `currentFenceValue` into the fence
     CHECK_HR(commandQueue->Signal(fence, valueToWaitFor));
 
     if (fence->GetCompletedValue() < valueToWaitFor)
@@ -282,9 +284,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     CHECK_HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
     setName(device.Get(), "Device");
 
-    SPONZA_DEBUG_ONLY(DWORD debugCallbackCookie = 0);
-
 #if defined(SPONZA_DEBUG)
+    DWORD debugCallbackCookie = 0;
+
     // NOTE(sbalse): Route debug layer messages to our logs and break in the debugger on errors
     ComPtr<ID3D12InfoQueue1> infoQueue;
     if (SUCCEEDED(device.As(&infoQueue)))
@@ -545,6 +547,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
         if (g_windowContext.m_minimized)
         {
+            WaitMessage();
             continue;
         }
 
@@ -633,11 +636,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         commandQueue->ExecuteCommandLists(1, commandLists);
 
         CHECK_HR(swapChain->Present(1, 0));
-
-        // Wait on the CPU for the GPU frame to finish
-        const UINT64 valueToWaitFor = ++fenceValue;
-        // NOTE(sbalse): Add one more command to the end of the queue to write `currentFenceValue` into the fence
-        CHECK_HR(commandQueue->Signal(fence.Get(), valueToWaitFor));
 
         // NOTE(sbalse): This immediately checks if the GPU's fence value is less than the CPU's. If it is, then
         // that means the GPU is behind the CPU, and so we put the CPU to sleep.
