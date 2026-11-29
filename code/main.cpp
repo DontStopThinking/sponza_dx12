@@ -125,18 +125,29 @@ static void setDepthStencilState(D3D12_DEPTH_STENCIL_DESC& depthStencilDesc)
     depthStencilDesc.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
 }
 
-static void waitForGpu(ID3D12CommandQueue* commandQueue, ID3D12Fence* fence, UINT64& fenceValue, HANDLE fenceEvent)
+static UINT64 signalGpu(ID3D12CommandQueue* commandQueue, ID3D12Fence* fence, UINT64& fenceValue)
 {
-    // Wait on the CPU for the GPU frame to finish
     const UINT64 valueToWaitFor = ++fenceValue;
     // NOTE(sbalse): Add one more command to the end of the queue to write `currentFenceValue` into the fence
     CHECK_HR(commandQueue->Signal(fence, valueToWaitFor));
+    return valueToWaitFor;
+}
 
-    if (fence->GetCompletedValue() < valueToWaitFor)
+// NOTE(sbalse): Wait on the CPU for the GPU frame to finish
+static void waitForFenceValue(ID3D12Fence* fence, UINT64 fenceValue, HANDLE fenceEvent)
+{
+    if (fence->GetCompletedValue() < fenceValue)
     {
-        CHECK_HR(fence->SetEventOnCompletion(valueToWaitFor, fenceEvent));
+        CHECK_HR(fence->SetEventOnCompletion(fenceValue, fenceEvent));
         WaitForSingleObject(fenceEvent, INFINITE);
     }
+}
+
+static void signalGpuAndWaitForFenceValue(ID3D12CommandQueue* commandQueue, ID3D12Fence* fence,
+                                          UINT64& fenceValue, HANDLE fenceEvent)
+{
+    const UINT64 valueToWaitFor = signalGpu(commandQueue, fence, fenceValue);
+    waitForFenceValue(fence, valueToWaitFor, fenceEvent);
 }
 
 static void createDebugConsole()
@@ -206,6 +217,11 @@ static LRESULT CALLBACK windowProc(HWND windowHandle, UINT message, WPARAM wPara
     return result;
 }
 
+constexpr int INITIAL_WINDOW_WIDTH = 1600;
+constexpr int INITIAL_WINDOW_HEIGHT = 900;
+constexpr int FRAMES_IN_FLIGHT = 2;
+constexpr int BACK_BUFFER_COUNT = 2;
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
     createDebugConsole();
@@ -220,9 +236,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
     windowClass.lpszClassName = TEXT("SponzaD3D12Window");
     RegisterClassEx(&windowClass);
-
-    constexpr int INITIAL_WINDOW_WIDTH = 1600;
-    constexpr int INITIAL_WINDOW_HEIGHT = 900;
 
     RECT rect{ 0, 0, INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT };
     AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
@@ -317,24 +330,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     CHECK_HR(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&commandQueue)));
     setName(commandQueue.Get(), "Direct Command Queue");
 
-    // NOTE(sbalse): Command allocator is used to allocate memory on the GPU for commands
-    ComPtr<ID3D12CommandAllocator> commandAllocator;
-    CHECK_HR(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&commandAllocator)));
-    CHECK_HR(commandAllocator->Reset());
-    setName(commandAllocator.Get(), "Command Allocator");
+    Frame_Context frameContexts[FRAMES_IN_FLIGHT] = {};
+    for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
+    {
+        Frame_Context& currentFrameContext = frameContexts[i];
+        CHECK_HR(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                IID_PPV_ARGS(&currentFrameContext.m_commandAllocator)));
+        setName(currentFrameContext.m_commandAllocator.Get(), std::format("Command Allocator {}", i));
+    }
 
     // NOTE(sbalse): Command list is used to store a list of commands that we want to execute on the GPU
     ComPtr<ID3D12GraphicsCommandList> commandList;
     CHECK_HR(device->CreateCommandList(
         0,
         D3D12_COMMAND_LIST_TYPE_DIRECT,
-        commandAllocator.Get(),
+        frameContexts[0].m_commandAllocator.Get(),
         nullptr,
         IID_PPV_ARGS(&commandList)));
     setName(commandList.Get(), "Direct Command List");
     CHECK_HR(commandList->Close()); // Start out closed
 
-    constexpr int BACK_BUFFER_COUNT = 2;
+
 
     // Create swap chain
     DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};
@@ -384,12 +400,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     // NOTE(sbalse): Fence is used to synchronize the CPU with the GPU, so they don't touch the same memory at
     // the same time.
     ComPtr<ID3D12Fence> fence;
-    UINT64 fenceValue = 0;
+    UINT64 sharedFenceValue = 0; // NOTE(sbalse): This is the last number we asked the GPU to write into the fence
     CHECK_HR(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
     setName(fence.Get(), "Fence");
 
     // NOTE(sbalse): Win32 Events are used as the link between CPU fence and GPU fence
     HANDLE fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    assert(fenceEvent && "Failed to create a Win32 Event for fence");
 
     // NOTE(sbalse): A root signature determines the type of data shaders should expect. A root parameter is
     // one entry in the root signature.
@@ -514,6 +531,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     constexpr float ROTATION_SPEED = 1.0;
     float triangleAngle = 0;
 
+    int frameIndex = 0;
+
     auto previousTime = std::chrono::steady_clock::now();
     while (running)
     {
@@ -553,7 +572,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             g_windowContext.resizePending = false;
 
             // NOTE(sbalse): We must wait for the GPU to be done before resizing the backbuffers.
-            waitForGpu(commandQueue.Get(), fence.Get(), fenceValue, fenceEvent);
+            signalGpuAndWaitForFenceValue(commandQueue.Get(), fence.Get(), sharedFenceValue, fenceEvent);
 
             // Release back buffers before resizing
             for (UINT i = 0; i < BACK_BUFFER_COUNT; i++)
@@ -570,9 +589,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                                     renderTargets, BACK_BUFFER_COUNT);
         }
 
+        Frame_Context& currentFrame = frameContexts[frameIndex];
+        // NOTE(sbalse): Wait for the GPU to have reached this frame's fence value
+        waitForFenceValue(fence.Get(), currentFrame.m_fenceValue, fenceEvent);
+
         // Record commands to draw a triangle
-        CHECK_HR(commandAllocator->Reset());
-        CHECK_HR(commandList->Reset(commandAllocator.Get(), nullptr));
+        CHECK_HR(currentFrame.m_commandAllocator->Reset());
+        CHECK_HR(commandList->Reset(currentFrame.m_commandAllocator.Get(), nullptr));
 
         UINT backBufferIndex = swapChain->GetCurrentBackBufferIndex();
 
@@ -633,12 +656,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
         CHECK_HR(swapChain->Present(1, 0));
 
-        // NOTE(sbalse): This immediately checks if the GPU's fence value is less than the CPU's. If it is, then
-        // that means the GPU is behind the CPU, and so we put the CPU to sleep.
-        waitForGpu(commandQueue.Get(), fence.Get(), fenceValue, fenceEvent);
+        currentFrame.m_fenceValue = signalGpu(commandQueue.Get(), fence.Get(), sharedFenceValue);
+
+        frameIndex = (frameIndex + 1) % FRAMES_IN_FLIGHT;
     }
 
+    signalGpuAndWaitForFenceValue(commandQueue.Get(), fence.Get(), sharedFenceValue, fenceEvent);
+
     CloseHandle(fenceEvent);
+
     DestroyWindow(windowHandle);
 
 #if defined(SPONZA_DEBUG)
