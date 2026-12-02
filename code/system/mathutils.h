@@ -46,3 +46,12 @@ constexpr inline float degToRad(float d)
 {
     return d * (std::numbers::pi_v<float> / 180.0f);
 }
+
+// Builds a view matrix for a camera at position `eye` looking towards `target`, with `up` as the up direction.
+Mat4 mat4LookAt(Vec3 eye, Vec3 target, Vec3 up);
+// Builds a perspective projection from a vertical FOV, width/height aspect ratio and near/far planes.
+Mat4 mat4Perspective(float fovYRadians, float aspectRatio, float nearZ, float farZ);
+// Combines two transforms such that `a` is applied first, then `b`
+Mat4 operator*(const Mat4& a, const Mat4& b);
+// Builds a matrix that rotates points about the +Z axis by `radians`
+Mat4 mat4RotationZ(float radians);

@@ -1,4 +1,6 @@
 set(SPONZA_SOURCES
+    camera.h
+    camera.cpp
     main.cpp
     system/d3dutils.h
     system/d3dutils.cpp

@@ -11,8 +11,10 @@
 #include <dxgi1_6.h>
 #include <windows.h>
 
+#include "camera.h"
 #include "system/d3dutils.h"
 #include "system/log.h"
+#include "system/mathutils.h"
 
 struct WindowContext
 {
@@ -412,7 +414,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     // For our rotating triangle, we need only a single root parameter constant for our angle.
     D3D12_ROOT_PARAMETER1 rootParameters[1] = {};
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    rootParameters[0].Constants.Num32BitValues = 2;
+    // TODO(sbalse): I could create a "Draw_Constants" struct so that all constant buffer values are in a struct
+    // and their size can be easily calculated.
+    rootParameters[0].Constants.Num32BitValues = sizeof(Mat4) / sizeof(UINT);
     rootParameters[0].Constants.ShaderRegister = 0;
     rootParameters[0].Constants.RegisterSpace = 0;
     rootParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -481,9 +485,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     constexpr float ROTATION_SPEED = 1.0;
     float triangleAngle = 0;
 
-    int frameIndex = 0;
+    Camera camera = {};
 
+    int frameIndex = 0;
     auto previousTime = std::chrono::steady_clock::now();
+
+    // NOTE(sbalse): The main loop
     while (running)
     {
         MSG message = {};
@@ -580,8 +587,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         commandList->SetGraphicsRootSignature(rootSignature.Get());
         commandList->SetPipelineState(pipelineState.Get());
 
-        commandList->SetGraphicsRoot32BitConstant(0, std::bit_cast<UINT>(triangleAngle), 0);
-        commandList->SetGraphicsRoot32BitConstant(0, std::bit_cast<UINT>(g_windowContext.m_aspectRatio), 1);
+        const Mat4 model = mat4RotationZ(triangleAngle);
+        const Mat4 mvp = model * cameraViewProjectionMat(camera, g_windowContext.m_aspectRatio);
+
+        commandList->SetGraphicsRoot32BitConstants(0, sizeof(Mat4) / sizeof(UINT), &mvp, 0);
 
         // NOTE(sbalse): Draw Call
         commandList->DrawInstanced(3, 1, 0, 0);
