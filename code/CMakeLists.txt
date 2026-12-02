@@ -3,7 +3,9 @@ set(SPONZA_SOURCES
     system/d3dutils.h
     system/d3dutils.cpp
     system/log.h
-    system/log.cpp)
+    system/log.cpp
+    system/mathutils.h
+    system/mathutils.cpp)
 
 set(SPONZA_SHADERS
     shaders/shader.hlsl)
