@@ -78,3 +78,11 @@ struct Frame_Context
 };
 
 ComPtr<ID3DBlob> compileShader(std::string_view fileName, std::string_view entryPoint, std::string_view target);
+
+template <typename T>
+consteval UINT num32BitValues()
+{
+    static_assert(sizeof(T) % sizeof(uint32_t) == 0, "Root constants must be a whole number");
+    static_assert(sizeof(T) / sizeof(uint32_t) <= 64, "Root signature limit is 64 DWORDS");
+    return sizeof(T) / sizeof(uint32_t);
+}

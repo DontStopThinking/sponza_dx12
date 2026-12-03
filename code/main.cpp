@@ -31,6 +31,12 @@ struct WindowContext
 };
 static WindowContext g_windowContext = {};
 
+// NOTE(sbalse): This must match `cbuffer cb0` in shader.hlsl
+struct Draw_Constants
+{
+    Mat4 m_mvp{};
+};
+
 static void onDebugLayerMessage(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID,
                                 LPCSTR description, void*)
 {
@@ -416,7 +422,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     rootParameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     // TODO(sbalse): I could create a "Draw_Constants" struct so that all constant buffer values are in a struct
     // and their size can be easily calculated.
-    rootParameters[0].Constants.Num32BitValues = sizeof(Mat4) / sizeof(UINT);
+    rootParameters[0].Constants.Num32BitValues = num32BitValues<Draw_Constants>();
     rootParameters[0].Constants.ShaderRegister = 0;
     rootParameters[0].Constants.RegisterSpace = 0;
     rootParameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -588,9 +594,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         commandList->SetPipelineState(pipelineState.Get());
 
         const Mat4 model = mat4RotationZ(triangleAngle);
+
+        const Draw_Constants drawConstants
+        {
+            .m_mvp = model * cameraViewProjectionMat(camera, g_windowContext.m_aspectRatio)
+        };
+
         const Mat4 mvp = model * cameraViewProjectionMat(camera, g_windowContext.m_aspectRatio);
 
-        commandList->SetGraphicsRoot32BitConstants(0, sizeof(Mat4) / sizeof(UINT), &mvp, 0);
+        commandList->SetGraphicsRoot32BitConstants(0, num32BitValues<Draw_Constants>(), &drawConstants, 0);
 
         // NOTE(sbalse): Draw Call
         commandList->DrawInstanced(3, 1, 0, 0);
