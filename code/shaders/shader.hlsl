@@ -6,8 +6,7 @@ struct PSInput
 
 cbuffer cb0 : register(b0)
 {
-    float angle; // In radians
-    float aspectRatio;
+    row_major float4x4 mvp;
 }
 
 // Vertex Shader
@@ -15,11 +14,11 @@ PSInput VSMain(unsigned int index : SV_VertexID)
 {
     PSInput result;
 
-    static float2 positions[3] =
+    static float3 positions[3] =
     {
-        float2(-0.43f, -0.25f),
-        float2(0.0f, 0.5f),
-        float2(0.43f, -0.25f)
+        float3(-0.43f, -0.25f, 0.0f),
+        float3(0.0f, 0.5f, 0.0f),
+        float3(0.43f, -0.25f, 0.0f)
     };
 
     static float3 colors[3] =
@@ -31,16 +30,7 @@ PSInput VSMain(unsigned int index : SV_VertexID)
 
     float2 inputPos = positions[index];
 
-    // Compute the rotation matrix
-    float cosTheta = cos(angle);
-    float sinTheta = sin(angle);
-
-    float2 rotatedPos;
-    rotatedPos.x = inputPos.x * cosTheta - inputPos.y * sinTheta;
-    rotatedPos.y = inputPos.x * sinTheta + inputPos.y * cosTheta;
-
-    result.position = float4(rotatedPos.x / aspectRatio, rotatedPos.y, 0.0f, 1.0f);
-
+    result.position = mul(float4(positions[index], 1.0f), mvp);
     result.color = colors[index];
 
     return result;
