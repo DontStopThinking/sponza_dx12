@@ -18,6 +18,8 @@ struct Vec3
     float m_z{};
 };
 
+constexpr Vec3 WORLD_UP{0.0f, 1.0f, 0.0f};
+
 struct Mat4
 {
     float m_m[4][4]{};

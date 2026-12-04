@@ -16,7 +16,7 @@
 #include "system/log.h"
 #include "system/mathutils.h"
 
-struct WindowContext
+struct Window_Context
 {
     UINT m_width{0};
     UINT m_height{0};
@@ -29,7 +29,6 @@ struct WindowContext
         m_aspectRatio = static_cast<float>(m_width) / m_height;
     }
 };
-static WindowContext g_windowContext = {};
 
 // NOTE(sbalse): This must match `cbuffer cb0` in shader.hlsl
 struct Draw_Constants
@@ -173,6 +172,10 @@ static void createDebugConsole()
     SetConsoleTitle(TEXT("Debug Console"));
 }
 
+static Window_Context g_windowContext = {};
+static Input_State g_inputState = {};
+static POINT g_savedCursorPos = {};
+
 static LRESULT CALLBACK windowProc(HWND windowHandle, UINT message, WPARAM wParam, LPARAM lParam)
 {
     LRESULT result = 0;
@@ -188,6 +191,57 @@ static LRESULT CALLBACK windowProc(HWND windowHandle, UINT message, WPARAM wPara
                 result = 0;
             }
 
+            g_inputState.m_keysDown[wParam & 0xFF] = true;
+
+        } break;
+
+        case WM_KEYUP:
+        {
+            g_inputState.m_keysDown[wParam & 0xFF] = false;
+        } break;
+
+        case WM_RBUTTONDOWN:
+        {
+            g_inputState.m_rightMouseDown = true;
+            GetCursorPos(&g_savedCursorPos);
+            SetCapture(windowHandle);
+            ShowCursor(FALSE);
+        } break;
+
+        case WM_RBUTTONUP:
+        case WM_KILLFOCUS: // NOTE(sbalse): Can happen during alt+tab
+        {
+            if (g_inputState.m_rightMouseDown)
+            {
+                g_inputState.m_rightMouseDown = false;
+                ReleaseCapture();
+                SetCursorPos(g_savedCursorPos.x, g_savedCursorPos.y);
+                ShowCursor(TRUE);
+            }
+            if (message == WM_KILLFOCUS)
+            {
+                std::memset(g_inputState.m_keysDown, 0, sizeof(g_inputState.m_keysDown));
+            }
+        } break;
+
+        case WM_MOUSEWHEEL:
+        {
+            g_inputState.m_mouseWheelNotches += (static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA);
+        } break;
+
+        case WM_INPUT:
+        {
+            RAWINPUT raw = {};
+            UINT size = sizeof(raw);
+            GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER));
+
+            if (raw.header.dwType == RIM_TYPEMOUSE && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+            {
+                g_inputState.m_mouseDeltaX += static_cast<float>(raw.data.mouse.lLastX);
+                g_inputState.m_mouseDeltaY += static_cast<float>(raw.data.mouse.lLastY);
+            }
+
+            result = DefWindowProc(windowHandle, message, wParam, lParam);
         } break;
 
         case WM_SIZE:
@@ -262,6 +316,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         nullptr);
 
     assert(windowHandle != nullptr && "CreateWindow failed");
+
+    // NOTE(sbalse): Register for raw mouse input
+    RAWINPUTDEVICE mouseDevice = {};
+    mouseDevice.usUsagePage = 0x01;
+    mouseDevice.usUsage = 0x02;
+    mouseDevice.hwndTarget = windowHandle;
+    const BOOL registered = RegisterRawInputDevices(&mouseDevice, 1, sizeof(mouseDevice));
+
+    assert(registered && "RegisterRawInputDevices failed");
 
     ShowWindow(windowHandle, showCommand);
 
@@ -499,6 +562,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     // NOTE(sbalse): The main loop
     while (running)
     {
+        g_inputState.m_mouseDeltaX = 0.0f;
+        g_inputState.m_mouseDeltaY = 0.0f;
+        g_inputState.m_mouseWheelNotches = 0.0f;
+
         MSG message = {};
         while (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE))
         {
@@ -519,6 +586,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         const float frameSeconds = std::chrono::duration<float>(now - previousTime).count();
         const float deltaSeconds = std::min(frameSeconds, 0.1f);
         previousTime = now;
+
+        cameraUpdate(camera, g_inputState, deltaSeconds);
+
+        // NOTE(sbalse): Camera movement
+        if (g_inputState.m_rightMouseDown)
+        {
+            // NOTE(sbalse): Lock mouse cursor
+            SetCursorPos(g_savedCursorPos.x, g_savedCursorPos.y);
+        }
 
         triangleAngle += ROTATION_SPEED * deltaSeconds;
         triangleAngle = std::fmod(triangleAngle, 2.0f * std::numbers::pi_v<float>);
