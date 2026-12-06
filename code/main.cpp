@@ -23,6 +23,7 @@ struct Window_Context
     float m_aspectRatio{0.0f};
     bool resizePending{false};
     bool m_minimized{false};
+    HWND m_handle{nullptr};
 
     inline void updateAspectRatio()
     {
@@ -35,6 +36,13 @@ struct Draw_Constants
 {
     Mat4 m_mvp{};
 };
+
+struct App
+{
+    Window_Context m_window{};
+};
+
+static App g_app = {};
 
 static void onDebugLayerMessage(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID,
                                 LPCSTR description, void*)
@@ -172,7 +180,6 @@ static void createDebugConsole()
     SetConsoleTitle(TEXT("Debug Console"));
 }
 
-static Window_Context g_windowContext = {};
 static Input_State g_inputState = {};
 static POINT g_savedCursorPos = {};
 
@@ -248,17 +255,17 @@ static LRESULT CALLBACK windowProc(HWND windowHandle, UINT message, WPARAM wPara
         {
             // NOTE(sbalse): We need to resize the D3D backbuffers, so we don't immediately resize here. We
             // set some flags and do the resizing before rendering.
-            g_windowContext.m_minimized = (wParam == SIZE_MINIMIZED);
-            if (!g_windowContext.m_minimized)
+            g_app.m_window.m_minimized = (wParam == SIZE_MINIMIZED);
+            if (!g_app.m_window.m_minimized)
             {
                 const UINT width = LOWORD(lParam);
                 const UINT height = HIWORD(lParam);
-                if (width != g_windowContext.m_width || height != g_windowContext.m_height)
+                if (width != g_app.m_window.m_width || height != g_app.m_window.m_height)
                 {
-                    g_windowContext.m_width = width;
-                    g_windowContext.m_height = height;
-                    g_windowContext.updateAspectRatio();
-                    g_windowContext.resizePending = true;
+                    g_app.m_window.m_width = width;
+                    g_app.m_window.m_height = height;
+                    g_app.m_window.updateAspectRatio();
+                    g_app.m_window.resizePending = true;
                 }
             }
         } break;
@@ -278,16 +285,13 @@ static LRESULT CALLBACK windowProc(HWND windowHandle, UINT message, WPARAM wPara
     return result;
 }
 
-constexpr int INITIAL_WINDOW_WIDTH = 1600;
-constexpr int INITIAL_WINDOW_HEIGHT = 900;
-constexpr int FRAMES_IN_FLIGHT = 2;
-constexpr int BACK_BUFFER_COUNT = 2;
-
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
+static Window_Context createWindow(int width, int height)
 {
-    createDebugConsole();
+    Window_Context result = {};
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
 
     WNDCLASSEX windowClass = {};
     windowClass.cbSize = sizeof(windowClass);
@@ -298,10 +302,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     windowClass.lpszClassName = TEXT("SponzaD3D12Window");
     RegisterClassEx(&windowClass);
 
-    RECT rect{ 0, 0, INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT };
+    RECT rect{0, 0, width, height};
     AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
 
-    HWND windowHandle = CreateWindowEx(
+    result.m_handle = CreateWindowEx(
         0,
         windowClass.lpszClassName,
         TEXT("Sponza DX12"),
@@ -315,24 +319,38 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         instance,
         nullptr);
 
-    assert(windowHandle != nullptr && "CreateWindow failed");
+    assert(result.m_handle != nullptr && "CreateWindow failed");
+
+    return result;
+}
+
+constexpr int INITIAL_WINDOW_WIDTH = 1600;
+constexpr int INITIAL_WINDOW_HEIGHT = 900;
+constexpr int FRAMES_IN_FLIGHT = 2;
+constexpr int BACK_BUFFER_COUNT = 2;
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
+{
+    createDebugConsole();
+
+    g_app.m_window = createWindow(INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT);
 
     // NOTE(sbalse): Register for raw mouse input
     RAWINPUTDEVICE mouseDevice = {};
     mouseDevice.usUsagePage = 0x01;
     mouseDevice.usUsage = 0x02;
-    mouseDevice.hwndTarget = windowHandle;
+    mouseDevice.hwndTarget = g_app.m_window.m_handle;
     const BOOL registered = RegisterRawInputDevices(&mouseDevice, 1, sizeof(mouseDevice));
 
     assert(registered && "RegisterRawInputDevices failed");
 
-    ShowWindow(windowHandle, showCommand);
+    ShowWindow(g_app.m_window.m_handle, showCommand);
 
     RECT clientRect = {};
-    GetClientRect(windowHandle, &clientRect);
-    g_windowContext.m_width = static_cast<UINT>(clientRect.right - clientRect.left);
-    g_windowContext.m_height = static_cast<UINT>(clientRect.bottom - clientRect.top);
-    g_windowContext.updateAspectRatio();
+    GetClientRect(g_app.m_window.m_handle, &clientRect);
+    g_app.m_window.m_width = static_cast<UINT>(clientRect.right - clientRect.left);
+    g_app.m_window.m_height = static_cast<UINT>(clientRect.bottom - clientRect.top);
+    g_app.m_window.updateAspectRatio();
 
     ComPtr<IDXGIFactory6> factory;
     UINT factoryFlags = 0;
@@ -440,9 +458,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     ComPtr<IDXGISwapChain1> swapChain1 = nullptr;
     CHECK_HR(factory->CreateSwapChainForHwnd(
-        commandQueue.Get(), windowHandle, &swapChainDesc, nullptr, nullptr, &swapChain1));
+        commandQueue.Get(), g_app.m_window.m_handle, &swapChainDesc, nullptr, nullptr, &swapChain1));
 
-    CHECK_HR(factory->MakeWindowAssociation(windowHandle, DXGI_MWA_NO_ALT_ENTER));
+    CHECK_HR(factory->MakeWindowAssociation(g_app.m_window.m_handle, DXGI_MWA_NO_ALT_ENTER));
 
     // Upgrade to IDXGISwapChain3
     ComPtr<IDXGISwapChain3> swapChain;
@@ -599,16 +617,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         triangleAngle += ROTATION_SPEED * deltaSeconds;
         triangleAngle = std::fmod(triangleAngle, 2.0f * std::numbers::pi_v<float>);
 
-        if (g_windowContext.m_minimized)
+        if (g_app.m_window.m_minimized)
         {
             WaitMessage();
             continue;
         }
 
         // NOTE(sbalse): Handle window resizing
-        if (g_windowContext.resizePending)
+        if (g_app.m_window.resizePending)
         {
-            g_windowContext.resizePending = false;
+            g_app.m_window.resizePending = false;
 
             // NOTE(sbalse): We must wait for the GPU to be done before resizing the backbuffers.
             signalGpuAndWaitForFenceValue(commandQueue.Get(), fence.Get(), sharedFenceValue, fenceEvent);
@@ -619,8 +637,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                 renderTargets[i].Reset();
             }
 
-            CHECK_HR(swapChain->ResizeBuffers(BACK_BUFFER_COUNT, g_windowContext.m_width,
-                                             g_windowContext.m_height, DXGI_FORMAT_UNKNOWN,
+            CHECK_HR(swapChain->ResizeBuffers(BACK_BUFFER_COUNT, g_app.m_window.m_width,
+                                             g_app.m_window.m_height, DXGI_FORMAT_UNKNOWN,
                                              swapChainDesc.Flags));
 
             // Recreate the RTVs
@@ -657,10 +675,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         commandList->ClearRenderTargetView(rtvHandle, CLEAR_COLOR, 0, nullptr);
 
         // Set viewport and scissor
-        const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(g_windowContext.m_width),
-                                          static_cast<float>(g_windowContext.m_height), 0.0f, 1.0f };
-        const D3D12_RECT scissorRect = { 0, 0, static_cast<LONG>(g_windowContext.m_width),
-                                         static_cast<LONG>(g_windowContext.m_height) };
+        const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(g_app.m_window.m_width),
+                                          static_cast<float>(g_app.m_window.m_height), 0.0f, 1.0f };
+        const D3D12_RECT scissorRect = { 0, 0, static_cast<LONG>(g_app.m_window.m_width),
+                                         static_cast<LONG>(g_app.m_window.m_height) };
         commandList->RSSetViewports(1, &viewport);
         commandList->RSSetScissorRects(1, &scissorRect);
 
@@ -673,10 +691,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
         const Draw_Constants drawConstants
         {
-            .m_mvp = model * cameraViewProjectionMat(camera, g_windowContext.m_aspectRatio)
+            .m_mvp = model * cameraViewProjectionMat(camera, g_app.m_window.m_aspectRatio)
         };
 
-        const Mat4 mvp = model * cameraViewProjectionMat(camera, g_windowContext.m_aspectRatio);
+        const Mat4 mvp = model * cameraViewProjectionMat(camera, g_app.m_window.m_aspectRatio);
 
         commandList->SetGraphicsRoot32BitConstants(0, num32BitValues<Draw_Constants>(), &drawConstants, 0);
 
@@ -712,7 +730,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     CloseHandle(fenceEvent);
 
-    DestroyWindow(windowHandle);
+    DestroyWindow(g_app.m_window.m_handle);
 
 #if defined(SPONZA_DEBUG)
     ComPtr<ID3D12DebugDevice> debugDevice;
