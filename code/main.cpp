@@ -12,7 +12,8 @@
 #include <windows.h>
 
 #include "camera.h"
-#include "system/d3dutils.h"
+#include "graphics/d3d.h"
+#include "graphics/d3dutils.h"
 #include "system/log.h"
 #include "system/mathutils.h"
 
@@ -40,26 +41,10 @@ struct Draw_Constants
 struct App
 {
     Window_Context m_window{};
+    Device m_device{};
 };
 
 static App g_app = {};
-
-static void onDebugLayerMessage(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID,
-                                LPCSTR description, void*)
-{
-    if (severity == D3D12_MESSAGE_SEVERITY_CORRUPTION || severity == D3D12_MESSAGE_SEVERITY_ERROR)
-    {
-        logError("[D3D12] {}", description);
-    }
-    else if (severity == D3D12_MESSAGE_SEVERITY_WARNING)
-    {
-        logWarning("[D3D12] {}", description);
-    }
-    else
-    {
-        logInfo("[D3D12] {}", description);
-    }
-}
 
 static void createRenderTargetViews(ID3D12Device* device, IDXGISwapChain3* swapChain,
                                     ID3D12DescriptorHeap* rtvHeap, UINT rtvHandleIncrementSize,
@@ -137,31 +122,6 @@ static void setDepthStencilState(D3D12_DEPTH_STENCIL_DESC& depthStencilDesc)
     depthStencilDesc.BackFace.StencilDepthFailOp = D3D12_STENCIL_OP_KEEP;
     depthStencilDesc.BackFace.StencilPassOp = D3D12_STENCIL_OP_KEEP;
     depthStencilDesc.BackFace.StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-}
-
-static UINT64 signalGpu(ID3D12CommandQueue* commandQueue, ID3D12Fence* fence, UINT64& fenceValue)
-{
-    const UINT64 valueToWaitFor = ++fenceValue;
-    // NOTE(sbalse): Add one more command to the end of the queue to write `currentFenceValue` into the fence
-    CHECK_HR(commandQueue->Signal(fence, valueToWaitFor));
-    return valueToWaitFor;
-}
-
-// NOTE(sbalse): Wait on the CPU for the GPU frame to finish
-static void waitForFenceValue(ID3D12Fence* fence, UINT64 fenceValue, HANDLE fenceEvent)
-{
-    if (fence->GetCompletedValue() < fenceValue)
-    {
-        CHECK_HR(fence->SetEventOnCompletion(fenceValue, fenceEvent));
-        WaitForSingleObject(fenceEvent, INFINITE);
-    }
-}
-
-static void signalGpuAndWaitForFenceValue(ID3D12CommandQueue* commandQueue, ID3D12Fence* fence,
-                                          UINT64& fenceValue, HANDLE fenceEvent)
-{
-    const UINT64 valueToWaitFor = signalGpu(commandQueue, fence, fenceValue);
-    waitForFenceValue(fence, valueToWaitFor, fenceEvent);
 }
 
 static void createDebugConsole()
@@ -326,8 +286,6 @@ static Window_Context createWindow(int width, int height)
 
 constexpr int INITIAL_WINDOW_WIDTH = 1600;
 constexpr int INITIAL_WINDOW_HEIGHT = 900;
-constexpr int FRAMES_IN_FLIGHT = 2;
-constexpr int BACK_BUFFER_COUNT = 2;
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
@@ -352,120 +310,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     g_app.m_window.m_height = static_cast<UINT>(clientRect.bottom - clientRect.top);
     g_app.m_window.updateAspectRatio();
 
-    ComPtr<IDXGIFactory6> factory;
-    UINT factoryFlags = 0;
-    SPONZA_DEBUG_ONLY(factoryFlags |= DXGI_CREATE_FACTORY_DEBUG);
-    CHECK_HR(CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(&factory)));
-
-    ComPtr<IDXGIAdapter1> adapter;
-    CHECK_HR(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                                                IID_PPV_ARGS(&adapter)));
-
-    DXGI_ADAPTER_DESC1 adapterDesc = {};
-    CHECK_HR(adapter->GetDesc1(&adapterDesc));
-    logInfo("GPU: {} ({} MB video memory)", toUtf8(adapterDesc.Description),
-            adapterDesc.DedicatedVideoMemory / (1024 * 1024));
-
-#if defined(SPONZA_DEBUG)
-    ComPtr<ID3D12Debug1> debug;
-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-    {
-        debug->EnableDebugLayer();
-        // debug->SetEnableGPUBasedValidation(TRUE); // NOTE(sbalse): Commenting this out since it increases startup time a bit
-        logInfo("D3D12 debug layer has been enabled");
-    }
-    else
-    {
-        logWarning("D3D12 debug layer is not available");
-    }
-#endif // SPONZA_DEBUG
-
-    // NOTE(sbalse): The Device is a virtual representation of the GPU
-    ComPtr<ID3D12Device> device;
-    CHECK_HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
-    setName(device.Get(), "Device");
-
-#if defined(SPONZA_DEBUG)
-    DWORD debugCallbackCookie = 0;
-
-    // NOTE(sbalse): Route debug layer messages to our logs and break in the debugger on errors
-    ComPtr<ID3D12InfoQueue1> infoQueue;
-    if (SUCCEEDED(device.As(&infoQueue)))
-    {
-        infoQueue->RegisterMessageCallback(
-            onDebugLayerMessage,
-            D3D12_MESSAGE_CALLBACK_FLAG_NONE,
-            nullptr,
-            &debugCallbackCookie);
-
-        if (IsDebuggerPresent())
-        {
-            infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE);
-            infoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE);
-        }
-    }
-    else
-    {
-        logInfo("ID3D12InfoQueue1 is not available; debug layer messages will only appear in the VS output window");
-    }
-#endif // SPONZA_DEBUG
-
-    // NOTE(sbalse): The command queue decides which order the command lists should execute in
-    ComPtr<ID3D12CommandQueue> commandQueue;
-    D3D12_COMMAND_QUEUE_DESC queueDesc = {};
-    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
-    CHECK_HR(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&commandQueue)));
-    setName(commandQueue.Get(), "Direct Command Queue");
-
-    Frame_Context frameContexts[FRAMES_IN_FLIGHT] = {};
-    for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
-    {
-        Frame_Context& currentFrameContext = frameContexts[i];
-        CHECK_HR(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                IID_PPV_ARGS(&currentFrameContext.m_commandAllocator)));
-        setName(currentFrameContext.m_commandAllocator.Get(), std::format("Command Allocator {}", i));
-    }
-
-    // NOTE(sbalse): Command list is used to store a list of commands that we want to execute on the GPU
-    ComPtr<ID3D12GraphicsCommandList> commandList;
-    CHECK_HR(device->CreateCommandList(
-        0,
-        D3D12_COMMAND_LIST_TYPE_DIRECT,
-        frameContexts[0].m_commandAllocator.Get(),
-        nullptr,
-        IID_PPV_ARGS(&commandList)));
-    setName(commandList.Get(), "Direct Command List");
-    CHECK_HR(commandList->Close()); // Start out closed
-
-
-
-    // Create swap chain
-    DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};
-    swapChainDesc.Width = INITIAL_WINDOW_WIDTH;
-    swapChainDesc.Height = INITIAL_WINDOW_HEIGHT;
-    swapChainDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    swapChainDesc.Stereo = FALSE;
-    swapChainDesc.SampleDesc.Count = 1;
-    swapChainDesc.SampleDesc.Quality = 0;
-    swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swapChainDesc.BufferCount = BACK_BUFFER_COUNT;
-    swapChainDesc.Scaling = DXGI_SCALING_NONE;
-    swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    swapChainDesc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-    swapChainDesc.SampleDesc.Count = 1;
-    swapChainDesc.Flags = 0;
-
-    ComPtr<IDXGISwapChain1> swapChain1 = nullptr;
-    CHECK_HR(factory->CreateSwapChainForHwnd(
-        commandQueue.Get(), g_app.m_window.m_handle, &swapChainDesc, nullptr, nullptr, &swapChain1));
-
-    CHECK_HR(factory->MakeWindowAssociation(g_app.m_window.m_handle, DXGI_MWA_NO_ALT_ENTER));
-
-    // Upgrade to IDXGISwapChain3
-    ComPtr<IDXGISwapChain3> swapChain;
-    CHECK_HR(swapChain1.As(&swapChain));
-    setName(swapChain.Get(), "SwapChain");
+    createDevice(g_app.m_window.m_handle, g_app.m_window.m_width, g_app.m_window.m_height, g_app.m_device);
 
     // NOTE(sbalse): Descriptor Heap to store Render Target Views.
     // A descriptor is a block of data that tells the GPU how to interpret resource memory. A descriptor heap
@@ -475,26 +320,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     // NOTE(sbalse): We have the same no. of RTVs as the number of back buffers in our swapchain.
     rtvHeapDesc.NumDescriptors = BACK_BUFFER_COUNT;
     rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    CHECK_HR(device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap)));
+    CHECK_HR(g_app.m_device.m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap)));
     setName(rtvHeap.Get(), "Render Target View Heap");
 
     ComPtr<ID3D12Resource> renderTargets[BACK_BUFFER_COUNT];
 
-    const UINT rtvHandleIncrementSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const UINT rtvHandleIncrementSize = g_app.m_device.m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
-    createRenderTargetViews(device.Get(), swapChain.Get(), rtvHeap.Get(), rtvHandleIncrementSize,
-                            renderTargets, BACK_BUFFER_COUNT);
-
-    // NOTE(sbalse): Fence is used to synchronize the CPU with the GPU, so they don't touch the same memory at
-    // the same time.
-    ComPtr<ID3D12Fence> fence;
-    UINT64 sharedFenceValue = 0; // NOTE(sbalse): This is the last number we asked the GPU to write into the fence
-    CHECK_HR(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
-    setName(fence.Get(), "Fence");
-
-    // NOTE(sbalse): Win32 Events are used as the link between CPU fence and GPU fence
-    HANDLE fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    assert(fenceEvent && "Failed to create a Win32 Event for fence");
+    createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(), rtvHeap.Get(),
+                            rtvHandleIncrementSize, renderTargets, BACK_BUFFER_COUNT);
 
     // NOTE(sbalse): A root signature determines the type of data shaders should expect. A root parameter is
     // one entry in the root signature.
@@ -529,7 +363,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
 
     ComPtr<ID3D12RootSignature> rootSignature;
-    CHECK_HR(device->CreateRootSignature(
+    CHECK_HR(g_app.m_device.m_device->CreateRootSignature(
         0,
         signatureBlob->GetBufferPointer(),
         signatureBlob->GetBufferSize(),
@@ -564,7 +398,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     setDepthStencilState(pipelineStateDesc.DepthStencilState);
 
     ComPtr<ID3D12PipelineState> pipelineState;
-    CHECK_HR(device->CreateGraphicsPipelineState(&pipelineStateDesc, IID_PPV_ARGS(&pipelineState)));
+    CHECK_HR(g_app.m_device.m_device->CreateGraphicsPipelineState(&pipelineStateDesc, IID_PPV_ARGS(&pipelineState)));
     setName(pipelineState.Get(), "Pipeline State");
 
     bool running = true;
@@ -574,7 +408,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     Camera camera = {};
 
-    int frameIndex = 0;
     auto previousTime = std::chrono::steady_clock::now();
 
     // NOTE(sbalse): The main loop
@@ -629,7 +462,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             g_app.m_window.resizePending = false;
 
             // NOTE(sbalse): We must wait for the GPU to be done before resizing the backbuffers.
-            signalGpuAndWaitForFenceValue(commandQueue.Get(), fence.Get(), sharedFenceValue, fenceEvent);
+            waitForGpuIdle(g_app.m_device);
 
             // Release back buffers before resizing
             for (UINT i = 0; i < BACK_BUFFER_COUNT; i++)
@@ -637,30 +470,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
                 renderTargets[i].Reset();
             }
 
-            CHECK_HR(swapChain->ResizeBuffers(BACK_BUFFER_COUNT, g_app.m_window.m_width,
-                                             g_app.m_window.m_height, DXGI_FORMAT_UNKNOWN,
-                                             swapChainDesc.Flags));
+            CHECK_HR(g_app.m_device.m_swapChain->ResizeBuffers(BACK_BUFFER_COUNT, g_app.m_window.m_width,
+                                             g_app.m_window.m_height, DXGI_FORMAT_UNKNOWN, 0));
 
             // Recreate the RTVs
-            createRenderTargetViews(device.Get(), swapChain.Get(), rtvHeap.Get(), rtvHandleIncrementSize,
-                                    renderTargets, BACK_BUFFER_COUNT);
+            createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(),
+                                    rtvHeap.Get(), rtvHandleIncrementSize, renderTargets, BACK_BUFFER_COUNT);
         }
 
-        Frame_Context& currentFrame = frameContexts[frameIndex];
-        // NOTE(sbalse): Wait for the GPU to have reached this frame's fence value
-        waitForFenceValue(fence.Get(), currentFrame.m_fenceValue, fenceEvent);
-
-        // Record commands to draw a triangle
-        CHECK_HR(currentFrame.m_commandAllocator->Reset());
-        CHECK_HR(commandList->Reset(currentFrame.m_commandAllocator.Get(), nullptr));
-
-        UINT backBufferIndex = swapChain->GetCurrentBackBufferIndex();
+        ID3D12GraphicsCommandList* commandList = beginFrame(g_app.m_device);
 
         {
             D3D12_RESOURCE_BARRIER barrier = {};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            barrier.Transition.pResource = renderTargets[backBufferIndex].Get();
+            barrier.Transition.pResource = renderTargets[g_app.m_device.m_currentBackBufferIndex].Get();
             barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
             barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -668,7 +492,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         }
 
         D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        rtvHandle.ptr += backBufferIndex * rtvHandleIncrementSize;
+        rtvHandle.ptr += g_app.m_device.m_currentBackBufferIndex * rtvHandleIncrementSize;
 
         // Clear the render target
         constexpr float CLEAR_COLOR[] = { 0.0f, 0.2f, 0.4f, 1.0f };
@@ -705,43 +529,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             D3D12_RESOURCE_BARRIER barrier = {};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            barrier.Transition.pResource = renderTargets[backBufferIndex].Get();
+            barrier.Transition.pResource = renderTargets[g_app.m_device.m_currentBackBufferIndex].Get();
             barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
             barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
             barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             commandList->ResourceBarrier(1, &barrier);
         }
 
-        CHECK_HR(commandList->Close());
-
-        ID3D12CommandList* commandLists[] = { commandList.Get() };
-
-        // NOTE(sbalse): This line is what sends the current frame's commands to the GPU queue
-        commandQueue->ExecuteCommandLists(1, commandLists);
-
-        CHECK_HR(swapChain->Present(1, 0));
-
-        currentFrame.m_fenceValue = signalGpu(commandQueue.Get(), fence.Get(), sharedFenceValue);
-
-        frameIndex = (frameIndex + 1) % FRAMES_IN_FLIGHT;
+        endFrame(g_app.m_device);
     }
 
-    signalGpuAndWaitForFenceValue(commandQueue.Get(), fence.Get(), sharedFenceValue, fenceEvent);
-
-    CloseHandle(fenceEvent);
+    waitForGpuIdle(g_app.m_device);
 
     DestroyWindow(g_app.m_window.m_handle);
 
 #if defined(SPONZA_DEBUG)
     ComPtr<ID3D12DebugDevice> debugDevice;
-    if (SUCCEEDED(device.As(&debugDevice)))
+    if (SUCCEEDED(g_app.m_device.m_device.As(&debugDevice)))
     {
         debugDevice->ReportLiveDeviceObjects(D3D12_RLDO_DETAIL | D3D12_RLDO_IGNORE_INTERNAL);
-    }
-
-    if (debugCallbackCookie != 0)
-    {
-        infoQueue->UnregisterMessageCallback(debugCallbackCookie);
     }
 #endif // SPONZA_DEBUG
 

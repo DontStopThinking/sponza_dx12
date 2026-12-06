@@ -68,15 +68,6 @@ inline void setName(IDXGIObject* object, std::string_view name)
     object->SetPrivateData(WKPDID_D3DDebugObjectName, static_cast<UINT>(name.size()), name.data());
 }
 
-// NOTE(sbalse): Per-frame resources. We use this to be able to have multiple frames in flight so the CPU
-// records frame N + 1 while the GPU is still running frame N. This way we reduce the CPU needing to
-// constantly wait around for the GPU and vice versa.
-struct Frame_Context
-{
-    ComPtr<ID3D12CommandAllocator> m_commandAllocator;
-    UINT64 m_fenceValue{0};
-};
-
 ComPtr<ID3DBlob> compileShader(std::string_view fileName, std::string_view entryPoint, std::string_view target);
 
 template <typename T>

@@ -2,8 +2,10 @@ set(SPONZA_SOURCES
     camera.h
     camera.cpp
     main.cpp
-    system/d3dutils.h
-    system/d3dutils.cpp
+    graphics/d3d.h
+    graphics/d3d.cpp
+    graphics/d3dutils.h
+    graphics/d3dutils.cpp
     system/log.h
     system/log.cpp
     system/mathutils.h
