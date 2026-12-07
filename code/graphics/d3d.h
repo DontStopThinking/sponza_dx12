@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include "graphics/d3dutils.h"
 
 #include <d3d12.h>
@@ -25,14 +27,14 @@ struct Device
     ComPtr<ID3D12CommandQueue> m_commandQueue;
 
     ComPtr<IDXGISwapChain3> m_swapChain;
-    ComPtr<ID3D12Resource> m_backBuffers[BACK_BUFFER_COUNT]{};
+    std::array<ComPtr<ID3D12Resource>, BACK_BUFFER_COUNT> m_backBuffers{};
     int m_currentBackBufferIndex{0}; // Do not modify from outside
 
     ComPtr<ID3D12DescriptorHeap> m_rtvHeap;
     uint32_t m_rtvHandleIncrementSize{0}; // Do not modify from outside
 
     ComPtr<ID3D12GraphicsCommandList> m_commandList;
-    Frame_Context m_frames[FRAMES_IN_FLIGHT]{};
+    std::array<Frame_Context, FRAMES_IN_FLIGHT> m_frames{};
     int m_currentFrameIndex{0}; // Do not modify from outside
 
     ComPtr<ID3D12Fence> m_fence;

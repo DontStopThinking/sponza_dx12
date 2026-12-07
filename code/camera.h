@@ -1,11 +1,13 @@
 #pragma once
 
+#include <array>
+
 #include "system/mathutils.h"
 
 // TODO(sbalse): Should be in its own file?
 struct Input_State
 {
-    bool m_keysDown[256]{};
+    std::array<bool, 256> m_keysDown{};
     bool m_rightMouseDown{false};
     float m_mouseDeltaX{}; // Raw mouse counts accumulated this frame
     float m_mouseDeltaY{};

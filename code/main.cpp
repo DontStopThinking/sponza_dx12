@@ -183,7 +183,7 @@ static LRESULT CALLBACK windowProc(HWND windowHandle, UINT message, WPARAM wPara
             }
             if (message == WM_KILLFOCUS)
             {
-                std::memset(g_inputState.m_keysDown, 0, sizeof(g_inputState.m_keysDown));
+                std::memset(g_inputState.m_keysDown.data(), 0, g_inputState.m_keysDown.size());
             }
         } break;
 
