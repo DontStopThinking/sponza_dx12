@@ -312,23 +312,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     createDevice(g_app.m_window.m_handle, g_app.m_window.m_width, g_app.m_window.m_height, g_app.m_device);
 
-    // NOTE(sbalse): Descriptor Heap to store Render Target Views.
-    // A descriptor is a block of data that tells the GPU how to interpret resource memory. A descriptor heap
-    // is an array of descriptors.
-    ComPtr<ID3D12DescriptorHeap> rtvHeap;
-    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
-    // NOTE(sbalse): We have the same no. of RTVs as the number of back buffers in our swapchain.
-    rtvHeapDesc.NumDescriptors = BACK_BUFFER_COUNT;
-    rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    CHECK_HR(g_app.m_device.m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap)));
-    setName(rtvHeap.Get(), "Render Target View Heap");
-
     ComPtr<ID3D12Resource> renderTargets[BACK_BUFFER_COUNT];
 
-    const UINT rtvHandleIncrementSize = g_app.m_device.m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-
-    createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(), rtvHeap.Get(),
-                            rtvHandleIncrementSize, renderTargets, BACK_BUFFER_COUNT);
+    createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(),
+                            g_app.m_device.m_rtvHeap.Get(), g_app.m_device.m_rtvHandleIncrementSize,
+                            renderTargets, BACK_BUFFER_COUNT);
 
     // NOTE(sbalse): A root signature determines the type of data shaders should expect. A root parameter is
     // one entry in the root signature.
@@ -475,7 +463,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
             // Recreate the RTVs
             createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(),
-                                    rtvHeap.Get(), rtvHandleIncrementSize, renderTargets, BACK_BUFFER_COUNT);
+                                    g_app.m_device.m_rtvHeap.Get(), g_app.m_device.m_rtvHandleIncrementSize,
+                                    renderTargets, BACK_BUFFER_COUNT);
         }
 
         ID3D12GraphicsCommandList* commandList = beginFrame(g_app.m_device);
@@ -491,8 +480,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             commandList->ResourceBarrier(1, &barrier);
         }
 
-        D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        rtvHandle.ptr += g_app.m_device.m_currentBackBufferIndex * rtvHandleIncrementSize;
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = getCurrentRtv(g_app.m_device);
 
         // Clear the render target
         constexpr float CLEAR_COLOR[] = { 0.0f, 0.2f, 0.4f, 1.0f };

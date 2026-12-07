@@ -25,7 +25,10 @@ struct Device
     ComPtr<ID3D12CommandQueue> m_commandQueue;
 
     ComPtr<IDXGISwapChain3> m_swapChain;
-    int m_currentBackBufferIndex{0};
+    int m_currentBackBufferIndex{0}; // Do not modify from outside
+
+    ComPtr<ID3D12DescriptorHeap> m_rtvHeap;
+    uint32_t m_rtvHandleIncrementSize{0}; // Do not modify from outside
 
     ComPtr<ID3D12GraphicsCommandList> m_commandList;
     Frame_Context m_frames[FRAMES_IN_FLIGHT]{};
@@ -44,4 +47,6 @@ struct Device
 void createDevice(HWND windowHandle, int width, int height, Device& outDevice);
 ID3D12GraphicsCommandList* beginFrame(Device& device);
 void endFrame(Device& device);
+
+D3D12_CPU_DESCRIPTOR_HANDLE getCurrentRtv(const Device& device);
 void waitForGpuIdle(Device& device);

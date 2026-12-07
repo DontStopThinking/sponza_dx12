@@ -160,6 +160,18 @@ void createDevice(HWND windowHandle, int width, int height, Device& outDevice)
     // NOTE(sbalse): Win32 Events are used as the link between CPU fence and GPU fence
     outDevice.m_fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     assert(outDevice.m_fenceEvent && "Failed to create a Win32 Event for fence");
+
+    // NOTE(sbalse): Descriptor Heap to store Render Target Views.
+    // A descriptor is a block of data that tells the GPU how to interpret resource memory. A descriptor heap
+    // is an array of descriptors.
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
+    // NOTE(sbalse): We have the same no. of RTVs as the number of back buffers in our swapchain.
+    rtvHeapDesc.NumDescriptors = BACK_BUFFER_COUNT;
+    rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    CHECK_HR(outDevice.m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&outDevice.m_rtvHeap)));
+    setName(outDevice.m_rtvHeap.Get(), "Render Target View Heap");
+
+    outDevice.m_rtvHandleIncrementSize = outDevice.m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 }
 
 ID3D12GraphicsCommandList* beginFrame(Device& device)
@@ -197,6 +209,13 @@ void endFrame(Device& device)
 
     device.m_frames[device.m_currentFrameIndex].m_fenceValue = fenceValue;
     device.m_currentFrameIndex = (device.m_currentFrameIndex + 1) % FRAMES_IN_FLIGHT;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE getCurrentRtv(const Device& device)
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE result = device.m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    result.ptr += static_cast<SIZE_T>(device.m_currentBackBufferIndex) * device.m_rtvHandleIncrementSize;
+    return result;
 }
 
 void waitForGpuIdle(Device& device)
