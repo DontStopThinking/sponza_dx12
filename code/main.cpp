@@ -46,18 +46,14 @@ struct App
 
 static App g_app = {};
 
-static void createRenderTargetViews(ID3D12Device* device, IDXGISwapChain3* swapChain,
-                                    ID3D12DescriptorHeap* rtvHeap, UINT rtvHandleIncrementSize,
-                                    ComPtr<ID3D12Resource>* renderTargets, UINT backBufferCount)
+static void handleResize()
 {
-    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-    for (UINT i = 0; i < backBufferCount; i++)
-    {
-        CHECK_HR(swapChain->GetBuffer(i, IID_PPV_ARGS(&renderTargets[i])));
-        device->CreateRenderTargetView(renderTargets[i].Get(), nullptr, rtvHandle);
-        setName(renderTargets[i].Get(), std::format("Back Buffer {}", i));
-        rtvHandle.ptr += rtvHandleIncrementSize;
-    }
+    g_app.m_window.resizePending = false;
+
+    // NOTE(sbalse): We must wait for the GPU to be done before resizing the backbuffers.
+    waitForGpuIdle(g_app.m_device);
+
+    resizeBackBuffers(g_app.m_device, g_app.m_window.m_width, g_app.m_window.m_height);
 }
 
 static void setBlendState(D3D12_BLEND_DESC& blendDesc)
@@ -312,12 +308,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     createDevice(g_app.m_window.m_handle, g_app.m_window.m_width, g_app.m_window.m_height, g_app.m_device);
 
-    ComPtr<ID3D12Resource> renderTargets[BACK_BUFFER_COUNT];
-
-    createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(),
-                            g_app.m_device.m_rtvHeap.Get(), g_app.m_device.m_rtvHandleIncrementSize,
-                            renderTargets, BACK_BUFFER_COUNT);
-
     // NOTE(sbalse): A root signature determines the type of data shaders should expect. A root parameter is
     // one entry in the root signature.
     // For our rotating triangle, we need only a single root parameter constant for our angle.
@@ -447,24 +437,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         // NOTE(sbalse): Handle window resizing
         if (g_app.m_window.resizePending)
         {
-            g_app.m_window.resizePending = false;
-
-            // NOTE(sbalse): We must wait for the GPU to be done before resizing the backbuffers.
-            waitForGpuIdle(g_app.m_device);
-
-            // Release back buffers before resizing
-            for (UINT i = 0; i < BACK_BUFFER_COUNT; i++)
-            {
-                renderTargets[i].Reset();
-            }
-
-            CHECK_HR(g_app.m_device.m_swapChain->ResizeBuffers(BACK_BUFFER_COUNT, g_app.m_window.m_width,
-                                             g_app.m_window.m_height, DXGI_FORMAT_UNKNOWN, 0));
-
-            // Recreate the RTVs
-            createRenderTargetViews(g_app.m_device.m_device.Get(), g_app.m_device.m_swapChain.Get(),
-                                    g_app.m_device.m_rtvHeap.Get(), g_app.m_device.m_rtvHandleIncrementSize,
-                                    renderTargets, BACK_BUFFER_COUNT);
+            handleResize();
         }
 
         ID3D12GraphicsCommandList* commandList = beginFrame(g_app.m_device);
@@ -473,18 +446,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             D3D12_RESOURCE_BARRIER barrier = {};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            barrier.Transition.pResource = renderTargets[g_app.m_device.m_currentBackBufferIndex].Get();
+            barrier.Transition.pResource = g_app.m_device.m_backBuffers[g_app.m_device.m_currentBackBufferIndex].Get();
             barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
             barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
             barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             commandList->ResourceBarrier(1, &barrier);
         }
 
-        const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = getCurrentRtv(g_app.m_device);
+        const D3D12_CPU_DESCRIPTOR_HANDLE currentBackBufferHandle = getCurrentBackBufferHandle(g_app.m_device);
 
         // Clear the render target
         constexpr float CLEAR_COLOR[] = { 0.0f, 0.2f, 0.4f, 1.0f };
-        commandList->ClearRenderTargetView(rtvHandle, CLEAR_COLOR, 0, nullptr);
+        commandList->ClearRenderTargetView(currentBackBufferHandle, CLEAR_COLOR, 0, nullptr);
 
         // Set viewport and scissor
         const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(g_app.m_window.m_width),
@@ -494,7 +467,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         commandList->RSSetViewports(1, &viewport);
         commandList->RSSetScissorRects(1, &scissorRect);
 
-        commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+        commandList->OMSetRenderTargets(1, &currentBackBufferHandle, FALSE, nullptr);
         commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         commandList->SetGraphicsRootSignature(rootSignature.Get());
         commandList->SetPipelineState(pipelineState.Get());
@@ -517,7 +490,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             D3D12_RESOURCE_BARRIER barrier = {};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            barrier.Transition.pResource = renderTargets[g_app.m_device.m_currentBackBufferIndex].Get();
+            barrier.Transition.pResource = g_app.m_device.m_backBuffers[g_app.m_device.m_currentBackBufferIndex].Get();
             barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
             barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
             barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;

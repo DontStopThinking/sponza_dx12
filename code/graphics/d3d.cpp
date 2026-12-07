@@ -34,6 +34,18 @@ static void waitForFenceValue(Device& device, uint64_t value)
     }
 }
 
+static void createBackBuffers(Device& device)
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = device.m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    for (int i = 0; i < BACK_BUFFER_COUNT; i++)
+    {
+        CHECK_HR(device.m_swapChain->GetBuffer(i, IID_PPV_ARGS(&device.m_backBuffers[i])));
+        device.m_device->CreateRenderTargetView(device.m_backBuffers[i].Get(), nullptr, rtvHandle);
+        setName(device.m_backBuffers[i].Get(), std::format("Back Buffer {}", i));
+        rtvHandle.ptr += device.m_rtvHandleIncrementSize;
+    }
+}
+
 Device::~Device()
 {
     CloseHandle(m_fenceEvent);
@@ -107,6 +119,7 @@ void createDevice(HWND windowHandle, int width, int height, Device& outDevice)
     CHECK_HR(outDevice.m_device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&outDevice.m_commandQueue)));
     setName(outDevice.m_commandQueue.Get(), "Direct Command Queue");
 
+    // Command allocators for each frame context
     for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
     {
         Frame_Context& currentFrameContext = outDevice.m_frames[i];
@@ -125,7 +138,7 @@ void createDevice(HWND windowHandle, int width, int height, Device& outDevice)
     setName(outDevice.m_commandList.Get(), "Direct Command List");
     CHECK_HR(outDevice.m_commandList->Close()); // Start out closed
 
-    // Create swap chain
+    // Swap chain
     DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};
     swapChainDesc.Width = width;
     swapChainDesc.Height = height;
@@ -161,6 +174,7 @@ void createDevice(HWND windowHandle, int width, int height, Device& outDevice)
     outDevice.m_fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     assert(outDevice.m_fenceEvent && "Failed to create a Win32 Event for fence");
 
+    // Heap for RTV
     // NOTE(sbalse): Descriptor Heap to store Render Target Views.
     // A descriptor is a block of data that tells the GPU how to interpret resource memory. A descriptor heap
     // is an array of descriptors.
@@ -172,6 +186,8 @@ void createDevice(HWND windowHandle, int width, int height, Device& outDevice)
     setName(outDevice.m_rtvHeap.Get(), "Render Target View Heap");
 
     outDevice.m_rtvHandleIncrementSize = outDevice.m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    createBackBuffers(outDevice);
 }
 
 ID3D12GraphicsCommandList* beginFrame(Device& device)
@@ -211,7 +227,20 @@ void endFrame(Device& device)
     device.m_currentFrameIndex = (device.m_currentFrameIndex + 1) % FRAMES_IN_FLIGHT;
 }
 
-D3D12_CPU_DESCRIPTOR_HANDLE getCurrentRtv(const Device& device)
+void resizeBackBuffers(Device& device, int newWidth, int newHeight)
+{
+    // Release back buffers before resizing
+    for (int i = 0; i < BACK_BUFFER_COUNT; i++)
+    {
+        device.m_backBuffers[i].Reset();
+    }
+
+    CHECK_HR(device.m_swapChain->ResizeBuffers(BACK_BUFFER_COUNT, newWidth, newHeight, DXGI_FORMAT_UNKNOWN, 0));
+
+    createBackBuffers(device);
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE getCurrentBackBufferHandle(const Device& device)
 {
     D3D12_CPU_DESCRIPTOR_HANDLE result = device.m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
     result.ptr += static_cast<SIZE_T>(device.m_currentBackBufferIndex) * device.m_rtvHandleIncrementSize;
